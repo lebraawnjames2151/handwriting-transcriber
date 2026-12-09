@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handwriting Transcriber</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 1000px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.4rem; }
+  #drop { border: 2px dashed #999; border-radius: 8px; padding: 2rem; text-align: center; cursor: pointer; background: #fafafa; }
+  #drop.over { background: #eef5ff; border-color: #3b82f6; }
+  #queue { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
+  .item { border: 1px solid #ddd; border-radius: 6px; padding: .3rem; font-size: .8rem; position: relative; width: 110px; text-align: center; }
+  .item img { max-width: 100px; max-height: 100px; display: block; margin: 0 auto; }
+  .item button { position: absolute; top: 2px; right: 2px; border: none; background: #fff; cursor: pointer; }
+  .row { display: flex; gap: .5rem; align-items: center; margin-bottom: 1rem; }
+  input[type=text] { flex: 1; padding: .5rem; }
+  button.primary { padding: .5rem 1.2rem; background: #2563eb; color: #fff; border: none; border-radius: 6px; cursor: pointer; }
+  button.primary:disabled { background: #93a3c0; cursor: wait; }
+  #output { width: 100%; min-height: 300px; font-family: ui-monospace, monospace; font-size: .9rem; padding: .5rem; box-sizing: border-box; }
+  #status { margin: .5rem 0; }
+  .err { color: #b91c1c; }
+  #saved li { margin: .2rem 0; }
+  .snip { color: #555; font-size: .8rem; }
+  .cols { display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem; }
+  @media (max-width: 700px) { .cols { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>Handwriting Transcriber</h1>
+<div class="cols">
+<div>
+  <div id="drop">Paste (Ctrl/Cmd+V), drag and drop, or click to choose images or PDFs<br>
+    <small>All files in the queue are transcribed together into one text file, in order.</small></div>
+  <input id="picker" type="file" accept="image/*,application/pdf,.heic" multiple hidden>
+  <div id="queue"></div>
+  <div class="row">
+    <input id="title" type="text" placeholder="Title (optional, used in the filename)">
+    <select id="engine" title="OCR engine"></select>
+    <button id="go" class="primary">Transcribe</button>
+  </div>
+  <div id="status"></div>
+  <textarea id="output" placeholder="Transcription appears here. You can edit it before copying."></textarea>
+  <div class="row"><button id="saveEdits" disabled>Save edits</button> <button id="copy">Copy text</button> <span id="savedAs"></span></div>
+</div>
+<div>
+  <h2 style="font-size:1.1rem">Search</h2>
+  <div class="row"><input id="q" type="text" placeholder="Words to find"></div>
+  <ul id="results"></ul>
+  <h2 style="font-size:1.1rem">Saved transcripts</h2>
+  <ul id="saved"></ul>
+</div>
+</div>
+<script>
+const queue = [];
+let currentFile = null;
+const drop = document.getElementById('drop'), picker = document.getElementById('picker');
+const qEl = document.getElementById('queue'), statusEl = document.getElementById('status');
+
+function addFiles(list) {
+  for (const f of list) {
+    if (f.type.startsWith('image/') || f.type === 'application/pdf' || /\.(pdf|heic|heif)$/i.test(f.name)) queue.push(f);
+  }
+  render();
+}
+function render() {
+  qEl.innerHTML = '';
+  queue.forEach((f, i) => {
+    const d = document.createElement('div'); d.className = 'item';
+    if (f.type.startsWith('image/') && !/hei[cf]/i.test(f.type)) {
+      const img = document.createElement('img'); img.src = URL.createObjectURL(f); d.appendChild(img);
+    } else { d.appendChild(document.createTextNode('📄')); }
+    const n = document.createElement('div'); n.textContent = f.name; d.appendChild(n);
+    const x = document.createElement('button'); x.textContent = '✕'; x.title = 'Remove';
+    x.onclick = () => { queue.splice(i, 1); render(); }; d.appendChild(x);
+    qEl.appendChild(d);
+  });
+}
+drop.onclick = () => picker.click();
+picker.onchange = () => { addFiles(picker.files); picker.value = ''; };
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); };
+document.addEventListener('paste', e => {
+  const files = [];
+  for (const item of e.clipboardData.items) {
+    if (item.kind === 'file') {
+      const f = item.getAsFile();
+      if (f) files.push(new File([f], f.name && f.name !== 'image.png' ? f.name : `pasted-${Date.now()}.png`, {type: f.type}));
+    }
+  }
+  if (files.length) { e.preventDefault(); addFiles(files); }
+});
+
+document.getElementById('go').onclick = async () => {
+  if (!queue.length) { statusEl.innerHTML = '<span class="err">Add at least one file first.</span>'; return; }
+  const btn = document.getElementById('go'); btn.disabled = true;
+  statusEl.textContent = 'Transcribing… this can take 10 to 60 seconds per batch.';
+  const fd = new FormData();
+  queue.forEach(f => fd.append('files', f, f.name));
+  fd.append('title', document.getElementById('title').value);
+  fd.append('engine', document.getElementById('engine').value);
+  try {
+    const r = await fetch('/transcribe', {method: 'POST', body: fd});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    document.getElementById('output').value = j.text;
+    document.getElementById('savedAs').innerHTML = `Saved as <a href="/transcripts/${encodeURIComponent(j.filename)}" target="_blank">${j.filename}</a>`;
+    statusEl.textContent = 'Done. Fix any OCR errors in the box, then click Save edits.';
+    currentFile = j.filename; document.getElementById('saveEdits').disabled = false;
+    queue.length = 0; render(); loadSaved();
+  } catch (err) {
+    statusEl.innerHTML = `<span class="err">${err.message}</span>`;
+  } finally { btn.disabled = false; }
+};
+document.getElementById('saveEdits').onclick = async () => {
+  const r = await fetch('/transcripts/' + encodeURIComponent(currentFile), {method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text: document.getElementById('output').value})});
+  statusEl.textContent = r.ok ? `Edits saved to ${currentFile}.` : 'Could not save edits.';
+};
+document.getElementById('copy').onclick = () => navigator.clipboard.writeText(document.getElementById('output').value);
+
+async function loadSaved() {
+  const j = await (await fetch('/transcripts')).json();
+  const ul = document.getElementById('saved'); ul.innerHTML = '';
+  for (const n of j.files) {
+    const li = document.createElement('li');
+    li.innerHTML = `<a href="/transcripts/${encodeURIComponent(n)}" target="_blank"></a> <a href="/transcripts/${encodeURIComponent(n)}?download=1">⬇</a>`;
+    li.firstChild.textContent = n; ul.appendChild(li);
+  }
+  if (!j.files.length) ul.innerHTML = '<li><em>None yet</em></li>';
+}
+loadSaved();
+
+async function loadEngines() {
+  const j = await (await fetch('/engines')).json();
+  const sel = document.getElementById('engine'); sel.innerHTML = '';
+  for (const e of j.engines) {
+    const o = document.createElement('option'); o.value = e.name;
+    o.textContent = e.available ? e.label : `${e.label} (not set up: ${e.reason})`;
+    o.disabled = !e.available; if (e.name === j.default) o.selected = true;
+    sel.appendChild(o);
+  }
+}
+loadEngines();
+
+let timer;
+document.getElementById('q').oninput = e => { clearTimeout(timer); timer = setTimeout(() => runSearch(e.target.value), 250); };
+async function runSearch(q) {
+  const ul = document.getElementById('results'); ul.innerHTML = '';
+  if (!q.trim()) return;
+  const j = await (await fetch('/search?q=' + encodeURIComponent(q))).json();
+  if (!j.results.length) { ul.innerHTML = '<li><em>No matches</em></li>'; return; }
+  for (const r of j.results) {
+    const li = document.createElement('li');
+    const a = document.createElement('a'); a.href = '/transcripts/' + encodeURIComponent(r.file); a.target = '_blank';
+    a.textContent = `${r.file} (${r.hits})`; li.appendChild(a);
+    for (const s of r.snippets) { const d = document.createElement('div'); d.className = 'snip'; d.textContent = s; li.appendChild(d); }
+    ul.appendChild(li);
+  }
+}
+</script>
+</body>
+</html>
