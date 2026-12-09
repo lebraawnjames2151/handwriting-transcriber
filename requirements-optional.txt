@@ -1,0 +1,5 @@
+# Install only what you want to try.
+# EasyOCR: free and local, but downloads PyTorch (about 1 to 2 GB) and models on first use.
+easyocr>=1.7
+# Claude API engine: paid, far more accurate on handwriting. Needs ANTHROPIC_API_KEY.
+anthropic>=2.19
